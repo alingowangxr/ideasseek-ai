@@ -97,24 +97,22 @@ The application uses an asynchronous job-based architecture:
 - Use `DataSourceFactory.createDataSource(type)` to get appropriate service
 
 **Service Layer Organization**:
-- `job-manager.ts`: Central orchestration of the complete analysis pipeline
+- `job-manager.ts`: Central orchestration of the pain-point analysis pipeline
+- `ai-product-job-manager.ts`: Orchestration for the AI product ideation pipeline
+- `ai-product-service.ts`: AI product concept generation from clusters
 - `tikhub-client.ts`: TikHub API client with caching and cost tracking
-- `tikhub-service.ts`: TikHub Douyin data source service implementation
-- `tiktok-service.ts`: TikTok data source service
-- `bilibili-service.ts`: Bilibili data source service
-- `wechat-service.ts`: WeChat Channels data source service
-- `youtube-service.ts`: YouTube data source service
-- `xhs-service.ts`: Xiaohongshu data source service
+- `analysis-storage-service.ts`: Persists raw + clustered results to `analysis-results/` on disk
 - `glm-service.ts`: Zhipu AI API integration with thinking model support
 - `clustering-service.ts`: TypeScript wrapper for Python semantic clustering
 - `priority-scoring.ts`: Business priority calculation
+- Data source adapters: `tikhub-service.ts`, `tiktok-service.ts`, `bilibili-service.ts`, `wechat-service.ts`, `youtube-service.ts`, `xiaohongshu-service.ts`, `twitter-service.ts`, `reddit-service.ts`
 
 ### Internationalization Architecture
 
-- URL-based routing with locale prefix: `/zh/`, `/en/`
+- URL-based routing with locale prefix: `/zh/`, `/en/`, `/zh-TW/`
 - `next-intl` for translation management
 - `src/middleware.ts`: Auto-detects browser language, always shows locale prefix
-- Translation files: `src/messages/zh.json`, `src/messages/en.json`
+- Translation files: `src/messages/zh.json`, `src/messages/en.json`, `src/messages/zh-TW.json`
 - AI analysis respects current locale via `job.locale` parameter
 
 ### Data Flow
@@ -180,24 +178,29 @@ The system automatically grades data reliability:
 - `POST /api/analyze`: Create new analysis job (returns 202 with jobId)
 - `GET /api/jobs/[jobId]`: Poll job status and results (used by SWR)
 
-## Data Sources Status
+## Data Sources
 
-All data sources are powered by TikHub API:
+All data sources are powered by TikHub API (stable, pay-per-use ~¥0.01/request, 24-hour cache):
 
-| Source | Platform | Notes |
-|--------|----------|-------|
-| `tikhub` | Douyin (抖音) | Chinese TikTok, largest short video platform |
-| `tiktok` | TikTok | International version, global users |
-| `bilibili` | Bilibili (B站) | Leading video sharing platform in China |
-| `wechat` | WeChat Channels (微信视频号) | Short video feature within WeChat |
-| `youtube` | YouTube | World's largest video platform |
-| `xiaohongshu` | Xiaohongshu (小红书) | Lifestyle sharing community |
+| Source | Platform |
+|--------|----------|
+| `tikhub` | Douyin (抖音) |
+| `tiktok` | TikTok |
+| `bilibili` | Bilibili (B站) |
+| `wechat` | WeChat Channels (微信视频号) |
+| `youtube` | YouTube |
+| `xiaohongshu` | Xiaohongshu (小红书) |
+| `twitter` | Twitter/X |
+| `reddit` | Reddit |
 
-**TikHub API Advantages:**
-- Stable, fast, pay-per-use (~¥0.01/request)
-- 24-hour cache reduces costs
-- No login or browser automation required
-- Official API, legal and compliant
+## Second Pipeline: AI Product Analysis
+
+The `/ai-product` route runs a separate pipeline that generates **AI product ideas** instead of pain-point clusters:
+
+- **API**: `POST /api/analyze-ai-product` → `GET /api/ai-product-jobs/[jobId]`
+- **Manager**: `lib/services/ai-product-job-manager.ts` (same async job pattern as `job-manager.ts`)
+- **Service**: `lib/services/ai-product-service.ts` — analyses clusters to propose concrete AI product concepts (name, category, features, tech stack, roadmap, difficulty, market potential)
+- **Components**: `AIProductCard.tsx`, `AIProductDetailModal.tsx`
 
 ## Component Structure
 
@@ -211,10 +214,9 @@ All data sources are powered by TikHub API:
 
 ## Important Notes
 
-- **TikHub API**: All data sources use TikHub API - stable, no login required, pay-per-use. 24-hour cache reduces costs.
-- **Cost Monitoring**: TikHub API has usage tracking via `getUsageStats()` method.
+- **Cost Monitoring**: TikHub API has usage tracking via `getUsageStats()` method on `TikHubAPIClient`.
 - **Clustering Parameters**: The Python script auto-calculates optimal DBSCAN parameters. Only override if you understand the impact.
-- **Server Deployment**: No special configuration needed - just ensure API keys are set.
+- **Analysis Storage**: Completed analyses are written to `analysis-results/<date>_<keyword>_<shortId>/` by `analysis-storage-service.ts`. This directory is not gitignored by default — avoid committing large result sets.
 
 ## License Considerations
 
