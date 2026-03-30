@@ -25,6 +25,9 @@ type OpenCLIOnlyPlatform = 'zhihu' | 'weibo';
 
 type OpenCLICapablePlatform = SwitchablePlatform | OpenCLIOnlyPlatform;
 
+const SWITCHABLE_PLATFORMS: SwitchablePlatform[] = ['bilibili', 'xiaohongshu', 'tiktok', 'twitter', 'reddit', 'youtube'];
+const OPENCLI_ONLY_PLATFORMS: OpenCLIOnlyPlatform[] = ['zhihu', 'weibo'];
+
 // 数据源工厂类
 export class DataSourceFactory {
   /**
@@ -103,17 +106,14 @@ export class DataSourceFactory {
   }
 
   static getSourceDescription(type: DataSourceType): string {
-    const switchable: SwitchablePlatform[] = ['bilibili', 'xiaohongshu', 'tiktok', 'twitter', 'reddit', 'youtube'];
-    const opencliOnly: OpenCLIOnlyPlatform[] = ['zhihu', 'weibo'];
-
     // 純 opencli 平台
-    if (opencliOnly.includes(type as OpenCLIOnlyPlatform)) {
+    if (OPENCLI_ONLY_PLATFORMS.includes(type as OpenCLIOnlyPlatform)) {
       const deepCrawlNote = type === 'zhihu' ? '，支援問答深爬' : '';
       return `${DataSourceFactory.getSourceDisplayName(type)}（opencli 免費，需本機 Chrome${deepCrawlNote}）`;
     }
 
     // 可切換平台
-    if (switchable.includes(type as SwitchablePlatform)) {
+    if (SWITCHABLE_PLATFORMS.includes(type as SwitchablePlatform)) {
       const isOpenCLI = DataSourceFactory.getProviderForPlatform(type as SwitchablePlatform) === 'opencli';
       return isOpenCLI
         ? `${DataSourceFactory.getSourceDisplayName(type)}（opencli 免費，需本機 Chrome）`
@@ -125,9 +125,7 @@ export class DataSourceFactory {
   }
 
   static supportsDeepCrawl(type: DataSourceType): boolean {
-    const switchable: SwitchablePlatform[] = ['bilibili', 'xiaohongshu', 'tiktok', 'twitter', 'reddit', 'youtube'];
-
-    if (switchable.includes(type as SwitchablePlatform)
+    if (SWITCHABLE_PLATFORMS.includes(type as SwitchablePlatform)
         && DataSourceFactory.getProviderForPlatform(type as SwitchablePlatform) === 'opencli') {
       // opencli 模式下的深爬支援：
       // - Reddit ✅ (reddit read 可取得貼文+留言)

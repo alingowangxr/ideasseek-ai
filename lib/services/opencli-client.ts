@@ -1,8 +1,6 @@
-// opencli CLI 客戶端
-// 封裝對 opencli 二進位的 spawn 呼叫，與 TikHub HTTP 客戶端對稱
-
 import { spawn } from 'child_process';
 import * as http from 'http';
+import { DataSourceResult, DeepCrawlResult } from './data-source-interface';
 
 // ── 自訂錯誤類型 ────────────────────────────────────────────────────
 
@@ -41,6 +39,33 @@ export class OpenCLIParseError extends Error {
   }
 }
 
+// ── 共用 helper 函式 ──────────────────────────────────────────────
+
+/**
+ * 建構標準 DataSourceResult，自動對 rawTexts 去重 + trim 過濾。
+ * 所有 opencli searchAndFetch 方法皆透過此函式回傳，避免重複邏輯。
+ */
+export function buildDataSourceResult(
+  rawTexts: string[],
+  videos: any[],
+  source: string,
+  keyword: string,
+  extra?: Record<string, unknown>
+): DataSourceResult {
+  return {
+    rawTexts: [...new Set(rawTexts)].filter(t => t.trim().length > 5),
+    videos,
+    metadata: { source, keyword, totalResults: videos.length, returnedResults: videos.length, ...extra },
+  };
+}
+
+/**
+ * 建構 search-only 平台的 DeepCrawlResult（無評論指令時退化用）。
+ */
+export function searchOnlyDeepCrawlResult(rawTexts: string[], videos: any[]): DeepCrawlResult {
+  return { rawTexts, videos, allComments: [], videoCount: videos.length, commentCount: 0 };
+}
+
 // ── 主要客戶端類 ─────────────────────────────────────────────────────
 
 export class OpenCLIClient {
@@ -49,18 +74,11 @@ export class OpenCLIClient {
   private readonly daemonPort: number;
 
   constructor(options?: { binaryPath?: string; timeout?: number; daemonPort?: number }) {
-    this.binaryPath = options?.binaryPath
-      ?? process.env.OPENCLI_PATH
-      ?? 'opencli';
-    this.defaultTimeout = options?.timeout
-      ?? parseInt(process.env.OPENCLI_TIMEOUT ?? '120000', 10);
+    this.binaryPath = options?.binaryPath ?? process.env.OPENCLI_PATH ?? 'opencli';
+    this.defaultTimeout = options?.timeout ?? parseInt(process.env.OPENCLI_TIMEOUT ?? '120000', 10);
     this.daemonPort = options?.daemonPort ?? 19825;
   }
 
-  /**
-   * 執行 opencli 指令，回傳解析後的 JSON。
-   * 自動附加 -f json 旗標。
-   */
   async runCommand(args: string[], timeoutMs?: number): Promise<any> {
     const timeout = timeoutMs ?? this.defaultTimeout;
     const fullArgs = [...args, '-f', 'json'];
@@ -72,10 +90,7 @@ export class OpenCLIClient {
       let stderr = '';
       let timedOut = false;
 
-      const child = spawn(this.binaryPath, fullArgs, {
-        shell: true,      // Windows 必須
-        env: process.env,
-      });
+      const child = spawn(this.binaryPath, fullArgs, { shell: true, env: process.env });
 
       const timer = setTimeout(() => {
         timedOut = true;
@@ -83,77 +98,31 @@ export class OpenCLIClient {
         reject(new OpenCLITimeoutError(timeout));
       }, timeout);
 
-      child.stdout.on('data', (chunk: Buffer) => {
-        stdout += chunk.toString('utf8');
-      });
-
-      child.stderr.on('data', (chunk: Buffer) => {
-        stderr += chunk.toString('utf8');
-      });
+      child.stdout.on('data', (chunk: Buffer) => { stdout += chunk.toString('utf8'); });
+      child.stderr.on('data', (chunk: Buffer) => { stderr += chunk.toString('utf8'); });
 
       child.on('error', (err: NodeJS.ErrnoException) => {
         clearTimeout(timer);
-        if (err.code === 'ENOENT') {
-          reject(new OpenCLINotFoundError());
-        } else {
-          reject(err);
-        }
+        reject(err.code === 'ENOENT' ? new OpenCLINotFoundError() : err);
       });
 
       child.on('close', (code: number | null) => {
         clearTimeout(timer);
         if (timedOut) return;
-
-        if (code !== 0) {
-          reject(new OpenCLICommandError(stderr, code ?? -1));
-          return;
-        }
-
-        try {
-          const parsed = this.parseJsonOutput(stdout);
-          resolve(parsed);
-        } catch (e) {
-          reject(e);
-        }
+        if (code !== 0) { reject(new OpenCLICommandError(stderr, code ?? -1)); return; }
+        try { resolve(this.parseJsonOutput(stdout)); } catch (e) { reject(e); }
       });
     });
   }
 
-  /**
-   * 清理 stdout 中可能存在的 ANSI escape codes 與非 JSON 前綴，
-   * 然後解析 JSON。
-   */
   private parseJsonOutput(raw: string): any {
-    // 移除 ANSI escape codes
     const stripped = raw.replace(/\x1B\[[0-9;]*[mGKHF]/g, '');
-
-    // 找到第一個 [ 或 { 的位置
-    const arrayStart = stripped.indexOf('[');
-    const objectStart = stripped.indexOf('{');
-
-    let start = -1;
-    if (arrayStart === -1 && objectStart === -1) {
-      throw new OpenCLIParseError(raw);
-    } else if (arrayStart === -1) {
-      start = objectStart;
-    } else if (objectStart === -1) {
-      start = arrayStart;
-    } else {
-      start = Math.min(arrayStart, objectStart);
-    }
-
-    const jsonStr = stripped.substring(start).trim();
-
-    try {
-      return JSON.parse(jsonStr);
-    } catch {
-      throw new OpenCLIParseError(raw);
-    }
+    const positions = [stripped.indexOf('['), stripped.indexOf('{')].filter(i => i !== -1);
+    if (positions.length === 0) throw new OpenCLIParseError(raw);
+    const jsonStr = stripped.substring(Math.min(...positions)).trim();
+    try { return JSON.parse(jsonStr); } catch { throw new OpenCLIParseError(raw); }
   }
 
-  /**
-   * 確認 opencli daemon 正在監聽（port 19825）。
-   */
   checkDaemonRunning(): Promise<boolean> {
     return new Promise((resolve) => {
       const req = http.get(
@@ -165,37 +134,27 @@ export class OpenCLIClient {
     });
   }
 
-  /**
-   * 從 Bilibili URL 擷取 BV ID。
-   * e.g. https://www.bilibili.com/video/BV1WtAGzYEBm → BV1WtAGzYEBm
-   */
+  /** 確認 daemon 正在執行，否則拋出 OpenCLIDaemonError。 */
+  async ensureDaemonRunning(): Promise<boolean> {
+    const running = await this.checkDaemonRunning();
+    if (!running) throw new OpenCLIDaemonError();
+    return true;
+  }
+
   extractBvid(url: string): string | null {
-    const match = url.match(/\/video\/(BV[a-zA-Z0-9]+)/);
-    return match ? match[1] : null;
+    return url.match(/\/video\/(BV[a-zA-Z0-9]+)/)?.[1] ?? null;
   }
 
-  /**
-   * 從 YouTube URL 擷取 video ID。
-   * 支援 youtube.com/watch?v=XXX 和 youtu.be/XXX
-   */
   extractYoutubeVideoId(url: string): string | null {
-    const watchMatch = url.match(/[?&]v=([a-zA-Z0-9_-]{11})/);
-    if (watchMatch) return watchMatch[1];
-    const shortMatch = url.match(/youtu\.be\/([a-zA-Z0-9_-]{11})/);
-    return shortMatch ? shortMatch[1] : null;
+    return url.match(/[?&]v=([a-zA-Z0-9_-]{11})/)?.[1]
+        ?? url.match(/youtu\.be\/([a-zA-Z0-9_-]{11})/)?.[1]
+        ?? null;
   }
 
-  /**
-   * 從知乎 URL 擷取 question ID。
-   * e.g. https://www.zhihu.com/question/12345678 → 12345678
-   */
   extractZhihuQuestionId(url: string): string | null {
-    const match = url.match(/zhihu\.com\/question\/(\d+)/);
-    return match ? match[1] : null;
+    return url.match(/zhihu\.com\/question\/(\d+)/)?.[1] ?? null;
   }
 }
-
-// ── 工廠函式（與 createTikHubClient 對稱）────────────────────────────
 
 export function createOpenCLIClient(): OpenCLIClient {
   return new OpenCLIClient();
